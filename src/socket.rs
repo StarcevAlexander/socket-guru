@@ -6,11 +6,15 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// A plain event handler.
 pub type Handler = Arc<dyn Fn(&Value) + Send + Sync>;
+/// An event handler that can send an acknowledgement.
 pub type AckHandler = Arc<dyn Fn(&Value, AckSender) + Send + Sync>;
+/// A catch-all handler receiving every event name and payload.
 pub type AnyHandler = Arc<dyn Fn(&str, &Value) + Send + Sync>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// Unique socket identifier.
 pub struct SocketId(pub u64);
 
 impl fmt::Display for SocketId {
@@ -19,6 +23,7 @@ impl fmt::Display for SocketId {
     }
 }
 
+/// Per-socket rooms and registered handlers.
 #[derive(Default)]
 pub struct SocketState {
     rooms: BTreeSet<String>,
@@ -29,7 +34,9 @@ pub struct SocketState {
     any_handlers: Vec<AnyHandler>,
 }
 
+/// One connected socket: rooms, handlers and the dispatch logic.
 pub struct Socket {
+    /// The unique socket id.
     pub id: SocketId,
     namespace: String,
     state: Mutex<SocketState>,
@@ -46,10 +53,12 @@ impl Socket {
         })
     }
 
+    /// The namespace path this socket belongs to.
     pub fn namespace(&self) -> &str {
         &self.namespace
     }
 
+    /// Adds the socket to a room.
     pub fn join(&self, room: &str) {
         self.state.lock().unwrap().rooms.insert(room.to_string());
         self.room_registry
@@ -60,6 +69,7 @@ impl Socket {
             .insert(self.id);
     }
 
+    /// Removes the socket from a room.
     pub fn leave(&self, room: &str) {
         self.state.lock().unwrap().rooms.remove(room);
         if let Some(members) = self.room_registry.lock().unwrap().get_mut(room) {
@@ -70,14 +80,18 @@ impl Socket {
         }
     }
 
+    /// The rooms this socket is in.
     pub fn rooms(&self) -> Vec<String> {
         self.state.lock().unwrap().rooms.iter().cloned().collect()
     }
 
+    /// Whether the socket is in the room.
     pub fn in_room(&self, room: &str) -> bool {
         self.state.lock().unwrap().rooms.contains(room)
     }
 
+    /// Registers a server-to-client event handler.
+    /// Reacts to a server-to-client event.
     pub fn on<F>(&self, event: &str, handler: F)
     where
         F: Fn(&Value) + Send + Sync + 'static,
@@ -91,6 +105,8 @@ impl Socket {
             .push(Arc::new(handler));
     }
 
+    /// Registers a handler that can acknowledge.
+    /// Reacts to an event that may be acknowledged.
     pub fn on_with_ack<F>(&self, event: &str, handler: F)
     where
         F: Fn(&Value, AckSender) + Send + Sync + 'static,
@@ -104,6 +120,7 @@ impl Socket {
             .push(Arc::new(handler));
     }
 
+    /// Registers a catch-all for every event.
     pub fn on_any<F>(&self, handler: F)
     where
         F: Fn(&str, &Value) + Send + Sync + 'static,
@@ -115,10 +132,14 @@ impl Socket {
             .push(Arc::new(handler));
     }
 
+    /// Sends a server-to-client event.
+    /// Sends a client-to-server event.
     pub fn emit(&self, event: &str, payload: Value) {
         self.dispatch_from_server(event, &payload, None);
     }
 
+    /// Sends an event expecting an acknowledgement.
+    /// Sends expecting a server acknowledgement.
     pub fn emit_with_ack(&self, event: &str, payload: Value) -> AckHandle {
         let (sender, handle) = AckHandle::pair();
         self.dispatch_from_server(event, &payload, Some(sender));
@@ -179,6 +200,7 @@ impl Socket {
     }
 }
 
+/// The handler side of an acknowledgement pair.
 pub struct AckSender {
     sender: Sender<Value>,
 }
@@ -192,11 +214,13 @@ impl Clone for AckSender {
 }
 
 impl AckSender {
+    /// Delivers the acknowledgement payload to the waiter.
     pub fn deliver(self, payload: Value) {
         let _ = self.sender.send(payload);
     }
 }
 
+/// The waiting side of an acknowledgement pair.
 pub struct AckHandle {
     receiver: Receiver<Value>,
 }
@@ -207,6 +231,7 @@ impl AckHandle {
         (AckSender { sender }, AckHandle { receiver })
     }
 
+    /// Waits for the payload up to the timeout.
     pub fn wait(&self, timeout: Duration) -> Result<Value, AckTimeout> {
         match self.receiver.recv_timeout(timeout) {
             Ok(value) => Ok(value),
@@ -214,14 +239,17 @@ impl AckHandle {
         }
     }
 
+    /// Blocks until the payload arrives; None if the sender dropped.
     pub fn wait_forever(&self) -> Option<Value> {
         self.receiver.recv().ok()
     }
 }
 
+/// The acknowledgement did not arrive in time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AckTimeout;
 
+/// The client-side handle: emits to the server and reacts to events.
 pub struct ClientLink {
     socket: Arc<Socket>,
 }
@@ -231,14 +259,17 @@ impl ClientLink {
         ClientLink { socket }
     }
 
+    /// The underlying socket id.
     pub fn id(&self) -> SocketId {
         self.socket.id
     }
 
+    /// Sends a client-to-server event.
     pub fn emit(&self, event: &str, payload: Value) {
         self.socket.dispatch_from_client(event, &payload, None);
     }
 
+    /// Sends expecting a server acknowledgement.
     pub fn emit_with_ack(&self, event: &str, payload: Value) -> AckHandle {
         let (sender, handle) = AckHandle::pair();
         self.socket
@@ -246,6 +277,7 @@ impl ClientLink {
         handle
     }
 
+    /// Reacts to a server-to-client event.
     pub fn on<F>(&self, event: &str, handler: F)
     where
         F: Fn(&Value) + Send + Sync + 'static,
@@ -260,6 +292,7 @@ impl ClientLink {
             .push(Arc::new(handler));
     }
 
+    /// Reacts to an event that may be acknowledged.
     pub fn on_with_ack<F>(&self, event: &str, handler: F)
     where
         F: Fn(&Value, AckSender) + Send + Sync + 'static,

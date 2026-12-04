@@ -1,6 +1,6 @@
 [package]
 name = "socket-guru"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Socket.IO-style realtime event engine for Rust - server with namespaces, rooms, join/leave, broadcast (excluding sender), on_any catch-all, ack callbacks with timeouts, connection/disconnection lifecycle and an in-memory transport"
 license = "MIT OR Apache-2.0"
